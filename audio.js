@@ -103,12 +103,24 @@ export async function soundtrack(scenes, settings, onProgress=()=>{}){
     for(const [index,[offset,id,text]] of lines.entries()){
       const start=shot.start+offset;
       const max=(lines[index+1]?.[0]??shot.seconds)-offset-.10;
-      const pcm=await voice(id,text);
-      const samples=place(pcm,start,max,Number(settings.dialogue)*.92);
+      const raw=await voice(id,text);
+      let last=raw.length-1;
+      while(last>0 && Math.abs(raw[last])<.002)last--;
+      const pcm=raw.subarray(0,Math.min(raw.length,last+Math.round(rate*.09)));
+      const room=Math.max(0,Math.floor(max*rate));
+      if(!room)continue;
+      const speed=Math.max(1,pcm.length/room);
+      if(speed>1.8)throw Error('Dialogue at '+start.toFixed(1)+' s needs a longer gap before the next cue.');
+      const timed=speed===1?pcm:Float32Array.from({length:room},(_,i)=>{
+        const position=i*speed;
+        const left=Math.floor(position);
+        return pcm[left]+((pcm[left+1]??0)-pcm[left])*(position-left);
+      });
+      const samples=place(timed,start,max,Number(settings.dialogue)*.92);
       const envelope=[];
       for(let i=0;i<samples;i+=441){
         let square=0;
-        for(let j=i;j<Math.min(samples,i+441);j++)square+=pcm[j]*pcm[j];
+        for(let j=i;j<Math.min(samples,i+441);j++)square+=timed[j]*timed[j];
         envelope.push(Math.min(1,Math.sqrt(square/441)*5.8));
       }
       cues.push({start,end:start+samples/rate,id,text,envelope});

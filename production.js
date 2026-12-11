@@ -99,7 +99,7 @@ export const defaults={music:.42,dialogue:.92,effects:.48,subtitles:true,transit
 export const formats={youtube:[1920,1080],instagram:[1080,1920],facebook:[1080,1080]};
 export function recordingType(){
   if(!window.MediaRecorder)return null;
-  return ['video/mp4;codecs=avc1.420034,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus'].find(type=>MediaRecorder.isTypeSupported(type));
+  return ['video/mp4;codecs=avc1.420034,mp4a.40.2','video/mp4;codecs=avc1,mp4a.40.2','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus'].find(type=>MediaRecorder.isTypeSupported(type));
 }
 
 export async function playProduction(canvas,scenes,audio,settings,title,{record=false,context,signal,onFrame=()=>{},from=0}={}){

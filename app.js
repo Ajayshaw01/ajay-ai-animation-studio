@@ -2,6 +2,7 @@ import {cast} from './engine.js';
 import {episode,sets,actions} from './episode.js';
 import {soundtrack,timeline} from './audio.js';
 import {composer,defaults,formats,playProduction,recordingType} from './production.js';
+import {encodeMP4} from './media.js';
 
 const $=id=>document.getElementById(id);
 const key='ajay-studio-projects-v2';
@@ -13,7 +14,7 @@ const string=(v,max=120)=>typeof v==='string'?v.slice(0,max):'';
 const mmss=time=>[Math.floor(time/60),Math.floor(time%60)].map(v=>String(v).padStart(2,'0')).join(':');
 const current=()=>project.scenes[selected];
 const status=text=>{$('status').textContent=text;};
-let projects={},project,selected=0,time=0,controller,draw,shots=[],audioCache,videoURL;
+let projects={},project,selected=0,time=0,controller,draw,shots=[],audioCache,videoURL,lastMovie;
 try{
   projects=JSON.parse(localStorage.getItem(key)||'{}');
   if(!projects||Array.isArray(projects)||typeof projects!=='object')projects={};
@@ -227,17 +228,27 @@ function generate(){
   const count=Math.min(30,Math.max(total/40|0,sections.length));
   const per=Math.floor(total/count);
   const cat=/बिल्ली|मिन्नी|cat/i.test(project.concept);
+  const interludes=[
+    ['ठहराव','चिंटू ने एक पल रुककर चारों ओर देखा।'],
+    ['प्रतिक्रिया','कुछ देर तक वह सोचता रहा कि आगे क्या करे।'],
+    ['आसपास','उसने आसपास की आवाज़ें सुनीं और धीरे से आगे बढ़ा।'],
+    ['अगला पल','जिस बात पर पहले किसी ने ध्यान नहीं दिया था, वह अब सबके सामने थी।'],
+    ['याद','उसने सोचा कि यह दिन उसे बहुत दिनों तक याद रहेगा।']
+  ];
   project.scenes=Array.from({length:count},(_,i)=>{
-    const line=sections[Math.min(i,sections.length-1)].slice(0,500);
-    const narration=i<sections.length?line:'';
+    const source=Math.min(sections.length-1,Math.floor(i*sections.length/count));
+    const line=sections[source].slice(0,500);
+    const isStoryBeat=i===0||Math.floor((i-1)*sections.length/count)!==source;
+    const [beat,bridge]=interludes[(i-source-1+interludes.length)%interludes.length]||interludes[0];
+    const narration=isStoryBeat?line:bridge;
     const school=/स्कूल|कक्षा|टीचर|school|class/i.test(line);
     const kitchen=/रसोई|नाश्ता|टिफिन|breakfast/i.test(line);
     const street=/गली|सड़क|दौड़|street/i.test(line);
     const set=school?'school':kitchen?'kitchen':street?'street':'home';
     const action=cat&&/बैग|bag/i.test(line)?(school?'reveal':'hide'):street?'walk':school?'class':'idle';
-    return {id:uuid(),title:narration?narration.slice(0,38):'Scene '+(i+1),set,action,
+    return {id:uuid(),title:isStoryBeat?line.slice(0,38):beat,set,action,
       seconds:per+(i===count-1?total-per*count:0),cast:['chintu',...(cat?['cat']:[]),...(school?['teacher']:['mother'])],
-      lines:narration?[[1,'narrator',narration]]:[]};
+      lines:[[1,'narrator',narration]]};
   });
   setProjectId();selected=0;afterEdit();
   status('Storyboard created from the supplied sentences. Add or edit dialogue in Scene.');
@@ -327,7 +338,47 @@ $('seek').oninput=()=>{
 function busy(active){
   for(const control of document.querySelectorAll('main button,main input,main textarea,main select'))control.disabled=active;
   $('stop').disabled=!active;
+  $('stopMedia').disabled=!active;
 }
+function presentVideo(blob,name){
+  lastMovie=blob;
+  if(videoURL)URL.revokeObjectURL(videoURL);
+  videoURL=URL.createObjectURL(blob);
+  $('movie').src=videoURL;
+  const ext=blob.type.startsWith('video/mp4')?'mp4':'webm';
+  $('download').href=videoURL;$('download').download=name+'.'+ext;
+  $('download').textContent='Download '+ext.toUpperCase();
+  $('convert').hidden=ext==='mp4';
+  $('output').hidden=false;
+  return ext;
+}
+async function mediaJob(file,options,target,name){
+  if(controller)return;
+  const job=new AbortController();
+  controller=job;busy(true);
+  const tell=message=>{target.textContent=message;};
+  try{
+    tell('Loading the MP4 encoder…');
+    const blob=await encodeMP4(file,{options,signal:job.signal,onProgress:fraction=>tell('Encoding MP4 · '+Math.round(fraction*100)+'%')});
+    presentVideo(blob,name);
+    tell('MP4 ready in Rendered video.');
+    $('output').scrollIntoView({block:'nearest'});
+  }catch(error){tell(error.name==='AbortError'?'Stopped.':'MP4 export failed. '+error.message);}
+  finally{controller=null;busy(false);}
+}
+$('mediaForm').onsubmit=event=>{
+  event.preventDefault();
+  const file=$('mediaFile').files[0];
+  if(!file)return;
+  const options={
+    start:Number($('mediaStart').value),duration:Number($('mediaDuration').value),crop:Number($('mediaCrop').value),
+    rotate:Number($('mediaRotate').value),width:Number($('mediaWidth').value),filter:$('mediaFilter').value,
+    volume:Number($('mediaVolume').value)/100
+  };
+  mediaJob(file,options,$('mediaStatus'),'edited-video');
+};
+$('convert').onclick=()=>{if(lastMovie)mediaJob(lastMovie,{},$('status'),filename());};
+$('stopMedia').onclick=()=>controller?.abort();
 async function produce(record){
   if(controller)return;
   if(record&&!recordingType()){status('Video recording is unavailable in this browser.');return;}
@@ -366,13 +417,7 @@ async function produce(record){
       }
     });
     if(result){
-      if(videoURL)URL.revokeObjectURL(videoURL);
-      videoURL=URL.createObjectURL(result);
-      $('movie').src=videoURL;
-      const ext=result.type.startsWith('video/mp4')?'mp4':'webm';
-      $('download').href=videoURL;$('download').download=filename()+'.'+ext;
-      $('download').textContent='Download '+ext.toUpperCase();
-      $('output').hidden=false;
+      const ext=presentVideo(result,filename());
       status('Export ready · '+ext.toUpperCase()+' · '+canvas.width+' × '+canvas.height);
     }else status('Playback complete.');
   }catch(error){
