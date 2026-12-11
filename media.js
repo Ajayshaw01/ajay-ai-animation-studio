@@ -1,6 +1,13 @@
 const empty={start:0,duration:0,crop:0,rotate:0,width:0,filter:'normal',volume:1};
-export function encodeMP4(file,{options={},signal,onProgress=()=>{}}={}){
+const coreURL='https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd/ffmpeg-core';
+async function fetchCore(extension,signal){
+  const response=await fetch(coreURL+extension,{signal});
+  if(!response.ok)throw Error('The MP4 encoder download returned HTTP '+response.status+'.');
+  return response.arrayBuffer();
+}
+export async function encodeMP4(file,{options={},signal,onProgress=()=>{}}={}){
   if(file.size>120*1024*1024)return Promise.reject(Error('Choose a video smaller than 120 MB.'));
+  const [script,wasmBinary]=await Promise.all([fetchCore('.js',signal),fetchCore('.wasm',signal)]);
   return new Promise((resolve,reject)=>{
     const worker=new Worker('./media-worker.js');
     const finish=(value,error)=>{
@@ -18,6 +25,6 @@ export function encodeMP4(file,{options={},signal,onProgress=()=>{}}={}){
       else if(Number.isFinite(data.progress))onProgress(Math.max(0,Math.min(1,data.progress)));
     };
     worker.onerror=()=>finish(null,Error('The browser video encoder could not start.'));
-    worker.postMessage({file,options:{...empty,...options}});
+    worker.postMessage({file,options:{...empty,...options},script,wasmBinary},[script,wasmBinary]);
   });
 }

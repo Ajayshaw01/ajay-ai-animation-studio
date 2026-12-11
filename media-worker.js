@@ -1,9 +1,8 @@
-const coreURL='https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd/ffmpeg-core.js';
-const wasmURL=coreURL.replace(/\.js$/,'.wasm');
-self.onmessage=async ({data:{file,options}})=>{
+self.onmessage=async ({data:{file,options,script,wasmBinary}})=>{
   try{
-    importScripts(coreURL);
-    const core=await createFFmpegCore({mainScriptUrlOrBlob:coreURL+'#'+btoa(JSON.stringify({wasmURL}))});
+    const scriptURL=URL.createObjectURL(new Blob([script],{type:'application/javascript'}));
+    try{importScripts(scriptURL);}finally{URL.revokeObjectURL(scriptURL);}
+    const core=await createFFmpegCore({wasmBinary});
     core.setProgress(({progress})=>self.postMessage({progress}));
     core.FS.writeFile('input-video',new Uint8Array(await file.arrayBuffer()));
     const args=['-hide_banner','-i','input-video','-map','0:v:0','-map','0:a:0?'];

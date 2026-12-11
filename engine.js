@@ -40,9 +40,9 @@ function boxMesh(){
   }
   return result;
 }
-export function makeEngine(canvas){
+function setupGL(canvas){
   const gl=canvas.getContext('webgl',{antialias:true,preserveDrawingBuffer:true});
-  if(!gl) throw Error('This device could not start WebGL.');
+  if(!gl)return null;
   const program=gl.createProgram();
   for(const [type,source] of [[gl.VERTEX_SHADER,`
     attribute vec3 p,n;
@@ -84,6 +84,27 @@ export function makeEngine(canvas){
     gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(list),gl.STATIC_DRAW);
     return {buffer,count:list.length/6};
   });
+  return function draw(queues,{eye,forward,right,up,horizon}){
+    gl.viewport(0,0,canvas.width,canvas.height);
+    gl.clearColor(...color(horizon),1);
+    gl.enable(gl.DEPTH_TEST);
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    for(const [name,value] of Object.entries({eye,forward,right,up,haze:color(horizon)}))gl.uniform3fv(uniforms[name],value);
+    gl.uniform2f(uniforms.scale,2.10*canvas.height/canvas.width,2.10);
+    meshes.forEach(({buffer,count},i)=>{
+      gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+      attrs.forEach((a,j)=>gl.vertexAttribPointer(a,3,gl.FLOAT,false,24,j*12));
+      for(const [x,y,z,a,b,c,hex,r] of queues[i]){
+        gl.uniform3f(uniforms.center,x,y,z);gl.uniform3f(uniforms.size,a,b,c);
+        gl.uniform3fv(uniforms.paint,color(hex));gl.uniform2f(uniforms.turn,Math.cos(r),Math.sin(r));
+        gl.drawArrays(gl.TRIANGLES,0,count);
+      }
+    });
+  };
+}
+
+export function makeEngine(canvas){
+  const draw=setupGL(canvas)||setupSoftware(canvas);
   const queues=[[],[]];
   const ball=(x,y,z,a,b,c,h,r=0)=>queues[0].push([x,y,z,a,b,c,h,r]);
   const cube=(x,y,z,a,b,c,h,r=0)=>queues[1].push([x,y,z,a,b,c,h,r]);
@@ -254,23 +275,89 @@ export function makeEngine(canvas){
     const horizontal=norm(cross(forward,[0,1,0]));
     const vertical=cross(horizontal,forward);
     const horizon=set==='street'||set==='bus'?'#a7c9d6':'#e8bb99';
-    gl.viewport(0,0,canvas.width,canvas.height);
-    gl.clearColor(...color(horizon),1);
-    gl.enable(gl.DEPTH_TEST);
-    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-    for(const [name,value] of Object.entries({
-      eye,forward,right:horizontal.map((v,i)=>v*Math.cos(tilt)+vertical[i]*Math.sin(tilt)),
-      up:vertical.map((v,i)=>v*Math.cos(tilt)-horizontal[i]*Math.sin(tilt)),haze:color(horizon)
-    }))gl.uniform3fv(uniforms[name],value);
-    gl.uniform2f(uniforms.scale,2.10*canvas.height/canvas.width,2.10);
-    meshes.forEach(({buffer,count},i)=>{
-      gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
-      attrs.forEach((a,j)=>gl.vertexAttribPointer(a,3,gl.FLOAT,false,24,j*12));
-      for(const [x,y,z,a,b,c,hex,r] of queues[i]){
-        gl.uniform3f(uniforms.center,x,y,z);gl.uniform3f(uniforms.size,a,b,c);
-        gl.uniform3fv(uniforms.paint,color(hex));gl.uniform2f(uniforms.turn,Math.cos(r),Math.sin(r));
-        gl.drawArrays(gl.TRIANGLES,0,count);
+    const right=horizontal.map((v,i)=>v*Math.cos(tilt)+vertical[i]*Math.sin(tilt));
+    const up=vertical.map((v,i)=>v*Math.cos(tilt)-horizontal[i]*Math.sin(tilt));
+    draw(queues,{eye,forward,right,up,horizon});
+  };
+}
+
+
+/* Perspective and depth are calculated from the same 3D scene on browsers
+   that disable WebGL. Ellipsoids use projected silhouettes with soft shading. */
+function setupSoftware(canvas){
+  const ctx=canvas.getContext('2d');
+  if(!ctx)throw Error('The browser could not create a 2D drawing surface.');
+  const faces=[
+    [[-1,-1,-1],[-1,-1,1],[-1,1,1],[-1,1,-1]],
+    [[1,-1,1],[1,-1,-1],[1,1,-1],[1,1,1]],
+    [[-1,1,1],[1,1,1],[1,1,-1],[-1,1,-1]],
+    [[-1,-1,-1],[1,-1,-1],[1,-1,1],[-1,-1,1]],
+    [[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]],
+    [[1,-1,-1],[-1,-1,-1],[-1,1,-1],[1,1,-1]]
+  ];
+  const shades=[.88,.82,1.10,.66,.99,.77];
+  const rgb=(hex,light)=>'rgb('+color(hex).map(c=>Math.round(clamp(c*light)*255)).join(',')+')';
+  const near=.14;
+  return function draw([balls,boxes],{eye,forward,right,up,horizon}){
+    const w=canvas.width,h=canvas.height,f=h*1.05;
+    const transform=(x,y,z)=>{
+      const offset=[x-eye[0],y-eye[1],z-eye[2]];
+      return [dot(offset,right),dot(offset,up),dot(offset,forward)];
+    };
+    const screen=([x,y,z])=>[w/2+x*f/z,h/2-y*f/z];
+    function clip(points){
+      const visible=[];
+      for(let i=0;i<points.length;i++){
+        const a=points[i],b=points[(i+1)%points.length];
+        if(a[2]>=near)visible.push(a);
+        if((a[2]>=near)!==(b[2]>=near)){
+          const t=(near-a[2])/(b[2]-a[2]);
+          visible.push([mix(a[0],b[0],t),mix(a[1],b[1],t),near]);
+        }
       }
-    });
+      return visible;
+    }
+    ctx.fillStyle=horizon;
+    ctx.fillRect(0,0,w,h);
+    const surfaces=[];
+    for(const [x,y,z,a,b,c,hex,r] of boxes){
+      const cos=Math.cos(r),sin=Math.sin(r);
+      const level=a>=5||c>=5||b>=2?1:0;
+      for(const [index,face] of faces.entries()){
+        const points=face.map(([dx,dy,dz])=>transform(x+dx*a*cos+dz*c*sin,y+dy*b,z+dz*c*cos-dx*a*sin));
+        const normal=cross(points[1].map((n,i)=>n-points[0][i]),points[2].map((n,i)=>n-points[0][i]));
+        if(dot(points[0],normal)<0)continue;
+        const projected=clip(points).map(screen);
+        if(projected.length<3)continue;
+        const depth=points.reduce((sum,p)=>sum+p[2],0)/4+level*100;
+        const paint=rgb(hex,shades[index]);
+        surfaces.push([depth,()=>{
+          ctx.beginPath();
+          projected.forEach(([px,py],i)=>{if(i===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);});
+          ctx.closePath();
+          ctx.fillStyle=paint;ctx.fill();
+        }]);
+      }
+    }
+    for(const [x,y,z,a,b,c,hex,r] of balls){
+      const pos=transform(x,y,z);
+      if(pos[2]<near)continue;
+      const [px,py]=screen(pos);
+      const cos=Math.cos(r),sin=Math.sin(r);
+      const axes=[[a*cos,0,-a*sin],[0,b,0],[c*sin,0,c*cos]];
+      const weights=vector=>Math.hypot(...axes.map(axis=>dot(axis,vector)))*f/pos[2];
+      const rx=weights(right),ry=weights(up);
+      if(px+rx<0||px-rx>w||py+ry<0||py-ry>h)continue;
+      surfaces.push([pos[2]-weights(forward)*pos[2]/f*.34,()=>{
+        const light=ctx.createRadialGradient(-.29,-.38,.02,0,0,1.10);
+        light.addColorStop(0,rgb(hex,1.20));
+        light.addColorStop(.60,rgb(hex,.99));
+        light.addColorStop(1,rgb(hex,.64));
+        ctx.save();ctx.translate(px,py);ctx.scale(rx,ry);
+        ctx.fillStyle=light;ctx.beginPath();ctx.arc(0,0,1,0,Math.PI*2);ctx.fill();ctx.restore();
+      }]);
+    }
+    surfaces.sort((a,b)=>b[0]-a[0]);
+    surfaces.forEach(([,paint])=>paint());
   };
 }
